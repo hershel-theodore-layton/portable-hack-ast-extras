@@ -68,6 +68,14 @@ function resolve_v2_test(TestChain\Chain $chain)[]: TestChain\Chain {
         ),
         tuple('namespace A; const int F = 1;', vec['A\F']),
         tuple(
+          'namespace A; function nonnull(): void {} function f(): void { nonnull(); }',
+          vec['A\nonnull'],
+        ),
+        tuple(
+          'namespace A; const int dynamic = 1; function f(): void { dynamic; }',
+          vec['A\dynamic'],
+        ),
+        tuple(
           'namespace A; function f(): void { new __Thing(); }',
           vec['A\__Thing'],
         ),
@@ -94,6 +102,10 @@ function resolve_v2_test(TestChain\Chain $chain)[]: TestChain\Chain {
         tuple(
           'namespace A; <<__EntryPoint>> function f(): void { __FUNCTION_CREDENTIAL__; }',
           vec['__EntryPoint', 'A\f', '__FUNCTION_CREDENTIAL__'],
+        ),
+        tuple(
+          'namespace A; function f(): string { return __COMPILER_FRONTEND__; }',
+          vec['__COMPILER_FRONTEND__'],
         ),
         tuple(
           '<<file: Foo>> namespace A { use type B\Foo; function f(): void {} }',
@@ -144,8 +156,227 @@ function resolve_v2_test(TestChain\Chain $chain)[]: TestChain\Chain {
       },
     )
     ->testWith2Params(
+      'builtin_type_names',
+      () ==> {
+        $cases = dict[];
+        foreach (
+          vec[
+            'int',
+            'string',
+            'float',
+            'bool',
+            'num',
+            'arraykey',
+            'null',
+            'void',
+            'noreturn',
+            'resource',
+            'mixed',
+            'nonnull',
+            'dynamic',
+            'nothing',
+          ] as $name
+        ) {
+          $cases[$name] = tuple($name, false);
+          $cases[$name.' without autoimports'] = tuple($name, true);
+        }
+        return $cases;
+      },
+      (string $expected, bool $empty_imports)[]: void ==> {
+        list($script, $_) = Pha\parse(
+          'namespace A; function f(): '.
+          $expected.
+          ' { throw new \\Exception(); }',
+          Pha\create_context(),
+        );
+        $syntax = Pha\create_syntax_kind_index($script);
+        $tokens = Pha\create_token_kind_index($script);
+        $resolver = Pha\create_name_resolver_v2(
+          $script,
+          $syntax,
+          $tokens,
+          dict[],
+          null,
+          $empty_imports ? keyset[] : null,
+        );
+        $header = Pha\index_get_nodes_by_kind(
+          $syntax,
+          Pha\KIND_FUNCTION_DECLARATION_HEADER,
+        )
+          |> C\firstx($$);
+        $return_type = Pha\create_member_accessor(
+          $script,
+          Pha\MEMBER_FUNCTION_TYPE,
+        )($header);
+        $is_simple_type =
+          Pha\create_syntax_matcher($script, Pha\KIND_SIMPLE_TYPE_SPECIFIER);
+        $name = $is_simple_type($return_type)
+          ? Pha\create_member_accessor(
+              $script,
+              Pha\MEMBER_SIMPLE_TYPE_SPECIFIER,
+            )(Pha\as_syntax($return_type))
+          : $return_type;
+        expect(Pha\resolve_name($resolver, $script, $name))->toEqual($expected);
+        list($resolved, $use_clause) =
+          Pha\resolve_name_and_use_clause($resolver, $script, $name);
+        expect($resolved)->toEqual($expected);
+        expect($use_clause)->toBeNil();
+        $result = Pha\resolve_name_in_ctx($resolver, $script, $name);
+        expect($result->getName())->toEqual($expected);
+        expect($result->getUseClause())->toBeNil();
+      },
+    )
+    ->testWith3Params(
+      'attribute_name_positions',
+      () ==> dict[
+        'bare builtin' => tuple(
+          'namespace A; <<__Memoize>> function f(): int { return 1; }',
+          '__Memoize',
+          tuple('__Memoize', Pha\ResolverNameKind::ATTRIBUTE, null),
+        ),
+        'builtin with parentheses' => tuple(
+          'namespace A; <<__Memoize()>> function f(): int { return 1; }',
+          '__Memoize',
+          tuple('__Memoize', Pha\ResolverNameKind::ATTRIBUTE, null),
+        ),
+        'builtin with arguments' => tuple(
+          'namespace A; <<__Deprecated("reason")>> function f(): void {}',
+          '__Deprecated',
+          tuple('__Deprecated', Pha\ResolverNameKind::ATTRIBUTE, null),
+        ),
+        'file attribute' => tuple(
+          '<<file: __EnableUnstableFeatures("x")>> namespace A {}',
+          '__EnableUnstableFeatures',
+          tuple(
+            '__EnableUnstableFeatures',
+            Pha\ResolverNameKind::ATTRIBUTE,
+            null,
+          ),
+        ),
+        'builtin ignores type import' => tuple(
+          'namespace A; use type B\__Memoize; <<__Memoize()>> function f(): int { return 1; }',
+          '__Memoize',
+          tuple('__Memoize', Pha\ResolverNameKind::ATTRIBUTE, null),
+        ),
+        'imported attribute' => tuple(
+          'namespace A; use type B\Attr; <<Attr("value")>> function f(): void {}',
+          'Attr',
+          tuple('B\Attr', Pha\ResolverNameKind::ATTRIBUTE, 'B\Attr'),
+        ),
+        'qualified attribute' => tuple(
+          'namespace A; use namespace B as C; <<C\Attr("value")>> function f(): void {}',
+          'Attr',
+          tuple('B\Attr', Pha\ResolverNameKind::ATTRIBUTE, 'B as C'),
+        ),
+        'ordinary constructor' => tuple(
+          'namespace A; use type B\__Thing; function f(): void { new __Thing(); }',
+          '__Thing',
+          tuple('B\__Thing', Pha\ResolverNameKind::TYPE, 'B\__Thing'),
+        ),
+        'ordinary return type' => tuple(
+          'namespace A; function f(): __Thing {}',
+          '__Thing',
+          tuple('A\__Thing', Pha\ResolverNameKind::TYPE, null),
+        ),
+        'attribute argument class' => tuple(
+          'namespace A; use type B\__Thing; <<Attr(__Thing::class)>> function f(): void {}',
+          '__Thing',
+          tuple('B\__Thing', Pha\ResolverNameKind::TYPE, 'B\__Thing'),
+        ),
+      ],
+      ($code, $spelling, $expected) ==> {
+        list($script, $tokens, $resolver) = parse($code, true);
+        $name = Pha\index_get_nodes_by_kind($tokens, Pha\KIND_NAME)
+          |> Vec\filter(
+            $$,
+            $n ==> Pha\node_get_code_compressed($script, $n) === $spelling,
+          )
+          |> C\lastx($$);
+        list($resolved, $use_clause) =
+          Pha\resolve_name_and_use_clause($resolver, $script, $name);
+        expect($resolved)->toEqual($expected[0]);
+        expect(Pha\resolve_name($resolver, $script, $name))->toEqual(
+          $expected[0],
+        );
+        expect(
+          $use_clause === Pha\NIL
+            ? null
+            : Pha\node_get_code($script, $use_clause),
+        )
+          ->toEqual($expected[2]);
+        $result = Pha\resolve_name_in_ctx($resolver, $script, $name);
+        expect($result->getName())->toEqual($expected[0]);
+        expect($result->getKind())->toEqual($expected[1]);
+        expect($result->getUseClause() === $use_clause)->toEqual(true);
+        expect($result->getDependency())->toEqual(Pha\TypeDependency::NONE);
+        expect($result->getTypeParameter())->toBeNil();
+      },
+    )
+    ->test('parameterized_builtin_context', () ==> {
+      list($script, $tokens, $resolver) = parse(
+        'namespace A; use type B\Root; function f<T>()[zoned_with<Root>, zoned_with<T>]: void {}',
+        true,
+      );
+      $names = Pha\index_get_nodes_by_kind($tokens, Pha\KIND_NAME);
+      $contexts = Vec\filter(
+        $names,
+        $n ==> Pha\node_get_code_compressed($script, $n) === 'zoned_with',
+      );
+      expect(C\count($contexts))->toEqual(2);
+      foreach ($contexts as $name) {
+        expect(Pha\resolve_name($resolver, $script, $name))->toEqual(
+          'zoned_with',
+        );
+        $result = Pha\resolve_name_in_ctx($resolver, $script, $name);
+        expect($result->getName())->toEqual('zoned_with');
+        expect($result->getKind())->toEqual(Pha\ResolverNameKind::CONTEXT);
+        expect($result->getUseClause())->toBeNil();
+        expect($result->getTypeParameter())->toBeNil();
+      }
+      $root = Vec\filter(
+        $names,
+        $n ==> Pha\node_get_code_compressed($script, $n) === 'Root',
+      )
+        |> C\lastx($$);
+      $result = Pha\resolve_name_in_ctx($resolver, $script, $root);
+      expect($result->getName())->toEqual('B\Root');
+      expect($result->getKind())->toEqual(Pha\ResolverNameKind::TYPE);
+      expect($result->getUseClause() !== Pha\NIL)->toEqual(true);
+      $generics = Vec\filter(
+        $names,
+        $n ==> Pha\node_get_code_compressed($script, $n) === 'T',
+      );
+      $result = Pha\resolve_name_in_ctx($resolver, $script, C\lastx($generics));
+      expect($result->getName())->toEqual('T');
+      expect($result->getDependency())->toEqual(
+        Pha\TypeDependency::TYPE_PARAMETER,
+      );
+      expect(
+        $result->getTypeParameter() ===
+          Pha\node_get_parent($script, C\firstx($generics)),
+      )->toEqual(true);
+      expect($result->getUseClause())->toBeNil();
+
+      list($script, $tokens, $resolver) =
+        parse('namespace A; type T = zoned_with<int>;', true);
+      $name = C\lastx(Pha\index_get_nodes_by_kind($tokens, Pha\KIND_NAME));
+      expect(Pha\resolve_name($resolver, $script, $name))->toEqual(
+        'A\zoned_with',
+      );
+      expect(Pha\resolve_name_in_ctx($resolver, $script, $name)->getKind())
+        ->toEqual(Pha\ResolverNameKind::TYPE);
+    })
+    ->testWith2Params(
       'import_provenance',
       () ==> vec[
+        tuple(
+          'use function B\nothing; function f(): void { nothing(); }',
+          tuple('B\nothing', 'B\nothing'),
+        ),
+        tuple(
+          'use const B\dynamic; function f(): void { dynamic; }',
+          tuple('B\dynamic', 'B\dynamic'),
+        ),
         tuple(
           'use type \B\Thing; function f(): Thing {}',
           tuple('B\Thing', '\B\Thing'),

@@ -22,6 +22,9 @@ implementation. Until then, v2 is explicitly experimental, and may change for
 any reason. If you depend on the quirks of `create_name_resolver()`, get ready
 for the switch-over release.
 
+V2 returns the short names of unqualified built-in type hints, such as `int`,
+`nonnull`, `dynamic`, and `nothing`.
+
 `resolve_name()` can only return you a string, which means you cannot distinguish
 between `function<T>identity(T $t)[]: T { return $t; }` returning an instance of
 the `\T` class or a generic `T`. `resolve_name_in_ctx()` returns the context,

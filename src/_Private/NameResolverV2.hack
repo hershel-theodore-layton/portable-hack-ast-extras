@@ -115,7 +115,7 @@ final class NameResolverV2 implements NameResolverInterface {
 
     if (
       $kind === UseKind::TYPE &&
-      $this->isBuiltinType($parent, $ancestors, $compressed_code)
+      $this->isBuiltinType($name, $parent, $ancestors, $compressed_code)
     ) {
       return tuple($compressed_code, NIL);
     }
@@ -192,6 +192,67 @@ final class NameResolverV2 implements NameResolverInterface {
     return $ancestors;
   }
 
+  private function isAttributeName(
+    Pha\Node $name,
+    vec<Pha\Syntax> $ancestors,
+  )[]: bool {
+    $parent = C\first($ancestors);
+    if ($parent is null) {
+      return false;
+    }
+    // Parenthesized attributes wrap their constructor type in a simple type.
+    $is_simple_type =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_SIMPLE_TYPE_SPECIFIER);
+    if ($is_simple_type($parent)) {
+      $get_type = Pha\create_member_accessor(
+        $this->script,
+        Pha\MEMBER_SIMPLE_TYPE_SPECIFIER,
+      );
+      if ($get_type($parent) !== $name) {
+        return false;
+      }
+      $name = $parent;
+      $ancestors = Vec\slice($ancestors, 1);
+      $parent = C\first($ancestors);
+      if ($parent is null) {
+        return false;
+      }
+    }
+    $is_attribute =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_ATTRIBUTE_SYNTAX);
+    if ($is_attribute($parent)) {
+      $get_name = Pha\create_member_accessor(
+        $this->script,
+        Pha\MEMBER_ATTRIBUTE_ATTRIBUTE_NAME,
+      );
+      return $get_name($parent) === $name;
+    }
+    $is_constructor =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
+    if (!$is_constructor($parent)) {
+      return false;
+    }
+    $get_type = Pha\create_member_accessor(
+      $this->script,
+      Pha\MEMBER_CONSTRUCTOR_CALL_TYPE,
+    );
+    if ($get_type($parent) !== $name) {
+      return false;
+    }
+    $is_list = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_NODE_LIST,
+      Pha\KIND_LIST_ITEM,
+    );
+    $owner = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
+    $is_attribute_container = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
+      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
+    );
+    return $owner is nonnull && $is_attribute_container($owner);
+  }
+
   private function findTypeParameter(
     Pha\Node $name,
     vec<Pha\Syntax> $ancestors,
@@ -219,24 +280,7 @@ final class NameResolverV2 implements NameResolverInterface {
       return NIL;
     }
     // Attribute class names are symbols, even when a generic has that name.
-    $is_attribute = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_ATTRIBUTE_SYNTAX,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
-    $is_list = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_NODE_LIST,
-      Pha\KIND_LIST_ITEM,
-    );
-    $outer = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
-    if (
-      $is_attribute($parent) ||
-      $is_constructor($parent) && $outer is nonnull && $is_attribute($outer)
-    ) {
+    if ($this->isAttributeName($name, $ancestors)) {
       return NIL;
     }
     foreach ($ancestors as $ancestor) {
@@ -457,21 +501,7 @@ final class NameResolverV2 implements NameResolverInterface {
     if ($outer is nonnull && $is_contexts($outer)) {
       return Pha\ResolverNameKind::CONTEXT;
     }
-    $is_attribute =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_ATTRIBUTE_SYNTAX);
-    $is_attribute_container = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
-    if (
-      $is_attribute($parent) ||
-      $is_constructor($parent) &&
-        $outer is nonnull &&
-        $is_attribute_container($outer)
-    ) {
+    if ($this->isAttributeName($name, $ancestors)) {
       return Pha\ResolverNameKind::ATTRIBUTE;
     }
     $is_function_header = Pha\create_syntax_matcher(
@@ -545,47 +575,37 @@ final class NameResolverV2 implements NameResolverInterface {
   }
 
   private function isBuiltinType(
+    Pha\Node $node,
     Pha\Syntax $parent,
     vec<Pha\Syntax> $ancestors,
     string $name,
   )[]: bool {
-    if ($name === '_') {
+    // These built-in hints are name tokens rather than primitive keywords.
+    if (C\contains(keyset['_', 'nonnull', 'dynamic', 'nothing'], $name)) {
       return true;
     }
-    $is_attribute = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_ATTRIBUTE_SYNTAX,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
     // Only the attribute's class name gets the reserved attribute shortcut.
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
+    if (
+      Str\starts_with($name, '__') && $this->isAttributeName($node, $ancestors)
+    ) {
+      return true;
+    }
     $is_list = Pha\create_syntax_matcher(
       $this->script,
       Pha\KIND_NODE_LIST,
       Pha\KIND_LIST_ITEM,
     );
-    $attribute_owner = Vec\slice($ancestors, 1)
-      |> C\find($$, $a ==> !$is_list($a));
-    if (
-      Str\starts_with($name, '__') &&
-      (
-        $is_attribute($parent) ||
-        $is_constructor($parent) &&
-          $attribute_owner is nonnull &&
-          $is_attribute($attribute_owner)
-      )
-    ) {
-      return true;
-    }
+    $outer = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
     $is_contexts = Pha\create_syntax_matcher($this->script, Pha\KIND_CONTEXTS);
-    $is_simple_type =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_SIMPLE_TYPE_SPECIFIER);
-    return $is_simple_type($parent) &&
+    $is_context_type = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_SIMPLE_TYPE_SPECIFIER,
+      Pha\KIND_GENERIC_TYPE_SPECIFIER,
+    );
+    return $is_context_type($parent) &&
       C\contains(BUILTIN_CONTEXT_NAMES, $name) &&
-      $attribute_owner is nonnull &&
-      $is_contexts($attribute_owner);
+      $outer is nonnull &&
+      $is_contexts($outer);
   }
 
   private static function isBuiltinConst(string $const_name)[]: bool {
@@ -599,6 +619,7 @@ final class NameResolverV2 implements NameResolverInterface {
         '__TRAIT__',
         '__METHOD__',
         '__NAMESPACE__',
+        '__COMPILER_FRONTEND__',
         '__FUNCTION_CREDENTIAL__',
       ],
       $const_name,
