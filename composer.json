@@ -4,11 +4,11 @@
   "license": "MIT",
   "require": {
     "hhvm": ">=5",
-    "hershel-theodore-layton/portable-hack-ast": "<1 || dev-master"
+    "hershel-theodore-layton/portable-hack-ast": ">=0.5.0 <1"
   },
   "require-dev": {
-    "hershel-theodore-layton/test-chain": "<1",
+    "hershel-theodore-layton/test-chain": ">=0.7.0 <1",
     "hershel-theodore-layton/portable-hack-ast-linters-server": ">=0.6.1 <1",
-    "hershel-theodore-layton/pragma": "<1"
+    "hershel-theodore-layton/pragma": ">=0.3.0 <1"
   }
 }
