@@ -2,7 +2,7 @@
 namespace HTL\Pha\Tests;
 
 use namespace HH;
-use namespace HH\Lib\{C, Str, Vec};
+use namespace HH\Lib\{C, Vec};
 use namespace HTL\{Pha, TestChain};
 
 <<TestChain\Discover>>
@@ -130,16 +130,6 @@ function resolve_v2_test(TestChain\Chain $chain)[]: TestChain\Chain {
       ],
       (string $code, vec<string> $expected)[]: void ==> {
         list($script, $tokens, $resolver) = parse($code, true);
-        // HHVM 4 parsers do not yet support nameof expressions.
-        if (
-          Str\contains($code, 'nameof ') &&
-          C\is_empty(Pha\index_get_nodes_by_kind(
-            Pha\create_syntax_kind_index($script),
-            Pha\KIND_NAMEOF_EXPRESSION,
-          ))
-        ) {
-          return;
-        }
         $is_qualified =
           Pha\create_syntax_matcher($script, Pha\KIND_QUALIFIED_NAME);
         $names = Pha\index_get_nodes_by_kind($tokens, Pha\KIND_NAME)
@@ -490,16 +480,6 @@ function resolve_v2_test(TestChain\Chain $chain)[]: TestChain\Chain {
       ],
       (string $code, (string, ?string) $expected)[]: void ==> {
         list($script, $tokens, $resolver) = parse('namespace A; '.$code, true);
-        // Exercise nameof only on parsers that understand the syntax.
-        if (
-          Str\contains($code, 'nameof ') &&
-          C\is_empty(Pha\index_get_nodes_by_kind(
-            Pha\create_syntax_kind_index($script),
-            Pha\KIND_NAMEOF_EXPRESSION,
-          ))
-        ) {
-          return;
-        }
         $name =
           Pha\index_get_nodes_by_kind($tokens, Pha\KIND_NAME) |> C\lastx($$);
         list($resolved, $clause) =
